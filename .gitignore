@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+# Archivos de prueba generados al correr las 9 pruebas (no subirlos)
+horario-personal.pdf
+protocolo-clinico.pdf
+archivo-grande.bin
+descarga.bin

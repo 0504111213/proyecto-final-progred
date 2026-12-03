@@ -3,7 +3,7 @@
 # Escribe comandos del protocolo; para upload/download maneja la
 # transferencia de bytes automáticamente.
 # Los archivos para subir se buscan en el directorio actual (donde corres
-# cliente.py) y las descargas se guardan ahí mismo.
+# cliente.py) y las descargas se guardan ahí mismo.  
 
 import json
 import os

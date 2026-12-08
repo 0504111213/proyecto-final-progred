@@ -1,0 +1,12 @@
+Estudio de imagen simulado - Clínica Médica Xalapa
+Paciente: P-001 Ana María Torres
+Tipo: Radiografía de tórax
+Solicitante: dr.ramirez (Medicina Interna)
+
+En un sistema real, este archivo sería una imagen DICOM guardada
+en el PACS de la clínica. Aquí es un estudio simulado en texto
+para el proyecto escolar, con datos sintéticos.
+
+Hallazgo simulado: campos pulmonares sin alteraciones evidentes
+en esta simulación. El informe formal lo escribe el médico
+tratante como nota en el expediente del paciente.

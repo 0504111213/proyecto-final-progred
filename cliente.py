@@ -3,7 +3,7 @@
 # Escribe comandos del protocolo; para upload/download maneja la
 # transferencia de bytes automáticamente.
 # Los archivos para subir se buscan en el directorio actual (donde corres
-# cliente.py) y las descargas se guardan ahí mismo.  
+# cliente.py) y las descargas se guardan ahí mismo.
 
 import json
 import os
@@ -27,8 +27,9 @@ def main():
         cliente.connect((HOST, PUERTO))
         print("Conectado. Escribe 'exit' para salir.")
         print(
-            "Comandos: login, whoami, ls, mkdir, upload, download, rm, "
-            "show, carac, passch, userch, add, del, exit"
+            "Comandos: login, whoami, areas, pacientes, expediente, "
+            "solicitar_estudio, enviar_estudio, bandeja, nota, interconsulta, "
+            "ls, mkdir, upload, download, rm, passch, userch, add, del, exit"
         )
         archivo = cliente.makefile("rb")
         while True:

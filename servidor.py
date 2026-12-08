@@ -1,17 +1,27 @@
-# servidor.py — Servidor central tipo Active Directory (ProgRed, NRC 18985)
+# servidor.py — Servidor central de la Clínica Médica Xalapa (ProgRed, NRC 18985)
 # Equipo: Martín Gabriel León Alanís, Johann Osvaldo Martínez Contreras,
 #         Kevin Isaac Huesca de los Santos
+#
+# Clínica ficticia con datos sintéticos. No es un expediente clínico
+# electrónico real. Se citan como referencia la NOM-004-SSA3-2012
+# (expediente clínico) y la NOM-024-SSA3-2012 (intercambio de información
+# en salud), sin pretender cumplimiento certificado.
 #
 # Uso: python3 servidor.py [puerto]
 # Protocolo: una línea por comando (UTF-8), respuestas JSON de una línea.
 # Códigos: 200 OK, 201 creado/listo, 400 sintaxis, 401 sin sesión/credenciales,
 #          403 fuera de ámbito, 404 inexistente.
+#
+# Flujo hospitalario (simulado, inspirado en RIS/PACS):
+#   orden (el médico solicita el estudio)
+#   adquisición (radiología toma el estudio y lo sube a compartida/radiologia)
+#   envío (radiología lo entrega al médico que lo pidió)
+#   bandeja y expediente (el médico lo recibe y queda en el expediente)
 
 import csv
 import hashlib
 import json
 import os
-import platform
 import shutil
 import socket
 import sys
@@ -23,11 +33,40 @@ PUERTO = 5000
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 RUTA_CSV = os.path.join(BASE, "usuarios.csv")
+RUTA_PACIENTES = os.path.join(BASE, "pacientes.csv")
+RUTA_ESTUDIOS = os.path.join(BASE, "estudios.csv")
 CARPETA_USUARIOS = os.path.join(BASE, "usuarios")
 CARPETA_COMPARTIDA = os.path.join(BASE, "compartida")
 
 candado_usuarios = threading.RLock()
+candado_estudios = threading.Lock()
 usuarios = {}
+
+# 11 áreas de la clínica. Cada área trae responsable/rol y su función.
+AREAS = [
+    {"nombre": "Dirección General", "responsable": "Director General",
+     "funcion": "Coordina la operación general de la clínica y sus áreas."},
+    {"nombre": "Admisión y Recepción", "responsable": "Recepcionista",
+     "funcion": "Registra la llegada de los pacientes y los canaliza al área que les toca."},
+    {"nombre": "Urgencias", "responsable": "Médico de urgencias",
+     "funcion": "Atiende pacientes con padecimientos que no pueden esperar."},
+    {"nombre": "Medicina Interna", "responsable": "Médico internista",
+     "funcion": "Diagnostica y da seguimiento a enfermedades de adultos."},
+    {"nombre": "Pediatría", "responsable": "Pediatra",
+     "funcion": "Atiende la salud de niñas y niños."},
+    {"nombre": "Cirugía", "responsable": "Cirujano",
+     "funcion": "Realiza procedimientos quirúrgicos programados y de urgencia."},
+    {"nombre": "Imagenología y Radiología", "responsable": "Técnico radiólogo",
+     "funcion": "Toma estudios de imagen y los entrega al médico que los solicitó."},
+    {"nombre": "Laboratorio Clínico", "responsable": "Químico laboratorista",
+     "funcion": "Procesa análisis de sangre, orina y otros estudios de laboratorio."},
+    {"nombre": "Enfermería", "responsable": "Enfermera jefe",
+     "funcion": "Apoya la atención de los pacientes en todas las áreas de la clínica."},
+    {"nombre": "Farmacia", "responsable": "Farmacéutico",
+     "funcion": "Dispensa los medicamentos recetados por los médicos."},
+    {"nombre": "Archivo Clínico", "responsable": "Archivista clínico",
+     "funcion": "Resguarda y organiza los expedientes de los pacientes."},
+]
 
 
 def ahora():
@@ -57,7 +96,7 @@ def verificar_password(password, almacenado):
 
 
 # ---------------------------------------------------------------------------
-# Base de usuarios (CSV: usuario,hash,rol)
+# Base de usuarios (CSV: usuario,hash,rol,area)
 # ---------------------------------------------------------------------------
 
 def cargar_usuarios():
@@ -72,12 +111,97 @@ def cargar_usuarios():
 def guardar_usuarios():
     with candado_usuarios:
         with open(RUTA_CSV, "w", newline="", encoding="utf-8") as f:
-            escritor = csv.DictWriter(f, fieldnames=["usuario", "hash", "rol"])
+            escritor = csv.DictWriter(
+                f, fieldnames=["usuario", "hash", "rol", "area"]
+            )
             escritor.writeheader()
             for fila in usuarios.values():
                 escritor.writerow(
-                    {"usuario": fila["usuario"], "hash": fila["hash"], "rol": fila["rol"]}
+                    {
+                        "usuario": fila["usuario"],
+                        "hash": fila["hash"],
+                        "rol": fila.get("rol", "medico"),
+                        "area": fila.get("area", "Medicina Interna"),
+                    }
                 )
+
+
+# ---------------------------------------------------------------------------
+# Pacientes y estudios (CSV sintéticos de la clínica)
+# ---------------------------------------------------------------------------
+
+def cargar_pacientes():
+    pacientes = []
+    if os.path.exists(RUTA_PACIENTES):
+        with open(RUTA_PACIENTES, newline="", encoding="utf-8") as f:
+            for fila in csv.DictReader(f):
+                pacientes.append(fila)
+    return pacientes
+
+
+def buscar_paciente(paciente_id):
+    for fila in cargar_pacientes():
+        if fila["id"] == paciente_id:
+            return fila
+    return None
+
+
+def cargar_estudios():
+    estudios = []
+    if os.path.exists(RUTA_ESTUDIOS):
+        with open(RUTA_ESTUDIOS, newline="", encoding="utf-8") as f:
+            for fila in csv.DictReader(f):
+                estudios.append(fila)
+    return estudios
+
+
+def registrar_estudio(fila):
+    with candado_estudios:
+        existe = os.path.exists(RUTA_ESTUDIOS)
+        with open(RUTA_ESTUDIOS, "a", newline="", encoding="utf-8") as f:
+            escritor = csv.DictWriter(
+                f,
+                fieldnames=[
+                    "id", "paciente_id", "tipo", "archivo",
+                    "medico_destino", "enviado_por", "fecha", "estado",
+                ],
+            )
+            if not existe:
+                escritor.writeheader()
+            escritor.writerow(fila)
+
+
+def tipo_desde_nombre(nombre):
+    bajo = nombre.lower()
+    if "torax" in bajo or "rx" in bajo or "radiografia" in bajo:
+        return "Radiografia de torax"
+    if "tomografia" in bajo or "tac" in bajo:
+        return "Tomografia"
+    if "resonancia" in bajo or "rm-" in bajo or bajo.startswith("rm"):
+        return "Resonancia magnetica"
+    if "ultrasonido" in bajo or "eco" in bajo:
+        return "Ultrasonido"
+    if "mamografia" in bajo:
+        return "Mamografia"
+    return "Estudio de imagen"
+
+
+def puede_ver_expediente(sesion, paciente):
+    """Reglas de acceso al expediente de un paciente."""
+    rol = sesion.get("rol")
+    usuario = sesion.get("usuario")
+    if rol == "medico":
+        return usuario == paciente["medico_asignado"]
+    if rol == "radiologia":
+        # Radiología lo ve solo si tiene un estudio registrado de ese paciente.
+        return any(
+            e["paciente_id"] == paciente["id"] and e["enviado_por"] == usuario
+            for e in cargar_estudios()
+        )
+    if rol == "enfermeria":
+        # Enfermería es un servicio transversal: apoya en todas las áreas.
+        return True
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -112,43 +236,34 @@ def resolver_ruta(base, ruta_relativa):
     return None
 
 
-# ---------------------------------------------------------------------------
-# Información de recursos (show / carac)
-# ---------------------------------------------------------------------------
-
-def info_cpu():
-    datos = {"nucleos": os.cpu_count()}
-    try:
-        with open("/proc/cpuinfo", encoding="utf-8", errors="ignore") as f:
-            for linea in f:
-                if linea.startswith("model name"):
-                    datos["modelo"] = linea.split(":", 1)[1].strip()
-                    break
-    except OSError:
-        pass
-    try:
-        datos["carga"] = [round(x, 2) for x in os.getloadavg()]
-    except (OSError, AttributeError):
-        pass
-    return datos
+def carpeta_usuario(usuario):
+    """Crea (si falta) la carpeta privada con expedientes y recibidos."""
+    base = os.path.join(CARPETA_USUARIOS, usuario)
+    os.makedirs(os.path.join(base, "expedientes"), exist_ok=True)
+    os.makedirs(os.path.join(base, "recibidos"), exist_ok=True)
+    return base
 
 
-def info_ram():
-    datos = {}
-    try:
-        with open("/proc/meminfo", encoding="utf-8") as f:
-            for linea in f:
-                clave, _, valor = linea.partition(":")
-                if clave in ("MemTotal", "MemAvailable", "MemFree"):
-                    datos[clave.lower()] = int(valor.split()[0])  # KB
-    except OSError:
-        pass
-    return datos
-
-
-def info_disk():
-    uso = shutil.disk_usage("/")
-    return {"total": uso.total, "usado": uso.used, "libre": uso.free}
+def asegurar_estructura():
+    os.makedirs(CARPETA_USUARIOS, exist_ok=True)
+    os.makedirs(CARPETA_COMPARTIDA, exist_ok=True)
+    for sub in (
+        "protocolos",
+        "guias",
+        os.path.join("radiologia", "ordenes"),
+        "interconsultas",
+    ):
+        os.makedirs(os.path.join(CARPETA_COMPARTIDA, sub), exist_ok=True)
+    if not os.path.exists(RUTA_ESTUDIOS):
+        with open(RUTA_ESTUDIOS, "w", newline="", encoding="utf-8") as f:
+            escritor = csv.DictWriter(
+                f,
+                fieldnames=[
+                    "id", "paciente_id", "tipo", "archivo",
+                    "medico_destino", "enviado_por", "fecha", "estado",
+                ],
+            )
+            escritor.writeheader()
 
 
 # ---------------------------------------------------------------------------
@@ -179,13 +294,16 @@ def procesar(linea, sesion, conexion, archivo):
         sesion["autenticado"] = True
         sesion["usuario"] = usuario
         sesion["rol"] = fila.get("rol", "medico")
+        sesion["area"] = fila.get("area", "Medicina Interna")
         # La carpeta privada se crea en el primer login.
-        os.makedirs(os.path.join(CARPETA_USUARIOS, usuario), exist_ok=True)
+        carpeta_usuario(usuario)
         return {
             "estado": "OK",
             "codigo": 200,
             "mensaje": "conexion establecida",
             "usuario": usuario,
+            "rol": sesion["rol"],
+            "area": sesion["area"],
             "ambito_privado": "usuarios/" + usuario,
         }, False
 
@@ -197,6 +315,7 @@ def procesar(linea, sesion, conexion, archivo):
             "codigo": 200,
             "usuario": sesion["usuario"],
             "rol": sesion["rol"],
+            "area": sesion.get("area", ""),
             "ambito_privado": "usuarios/" + sesion["usuario"],
         }, False
 
@@ -237,9 +356,14 @@ def procesar(linea, sesion, conexion, archivo):
         with candado_usuarios:
             if usuario in usuarios:
                 return respuesta(400, "el usuario ya existe"), False
-            usuarios[usuario] = {"usuario": usuario, "hash": hash_password(password), "rol": "medico"}
+            usuarios[usuario] = {
+                "usuario": usuario,
+                "hash": hash_password(password),
+                "rol": "medico",
+                "area": "Medicina Interna",
+            }
             guardar_usuarios()
-        os.makedirs(os.path.join(CARPETA_USUARIOS, usuario), exist_ok=True)
+        carpeta_usuario(usuario)
         return {"estado": "OK", "codigo": 201, "mensaje": "usuario creado", "usuario": usuario}, False
 
     if comando == "del":
@@ -256,33 +380,238 @@ def procesar(linea, sesion, conexion, archivo):
             guardar_usuarios()
         return {"estado": "OK", "codigo": 200, "mensaje": "usuario eliminado", "usuario": usuario}, False
 
-    # ----- monitoreo -----
-    if comando == "show":
-        if len(partes) != 2 or partes[1] not in ("cpu", "ram", "disk", "all"):
-            return respuesta(400, "uso: show cpu|ram|disk|all"), False
-        recurso = partes[1]
-        datos = {}
-        if recurso in ("cpu", "all"):
-            datos["cpu"] = info_cpu()
-        if recurso in ("ram", "all"):
-            datos["ram"] = info_ram()
-        if recurso in ("disk", "all"):
-            datos["disk"] = info_disk()
-        return {"estado": "OK", "codigo": 200, "recurso": recurso, "datos": datos}, False
-
-    if comando == "carac":
+    # ----- áreas de la clínica -----
+    if comando == "areas":
         if len(partes) != 1:
-            return respuesta(400, "uso: carac"), False
-        datos = {
-            "sistema": platform.system(),
-            "release": platform.release(),
-            "version": platform.version(),
-            "maquina": platform.machine(),
-            "procesador": platform.processor(),
-            "hostname": socket.gethostname(),
-            "python": platform.python_version(),
-        }
-        return {"estado": "OK", "codigo": 200, "datos": datos}, False
+            return respuesta(400, "uso: areas"), False
+        return {"estado": "OK", "codigo": 200, "areas": AREAS}, False
+
+    # ----- pacientes -----
+    if comando == "pacientes":
+        if len(partes) != 1:
+            return respuesta(400, "uso: pacientes"), False
+        rol = sesion.get("rol")
+        if rol not in ("medico", "enfermeria", "radiologia", "recepcion"):
+            return respuesta(403, "tu rol no puede listar pacientes"), False
+        lista = []
+        for p in cargar_pacientes():
+            if rol == "recepcion":
+                # Recepción ve solo la lista básica, sin expediente.
+                lista.append(
+                    {
+                        "id": p["id"],
+                        "nombre": p["nombre"],
+                        "edad": p["edad"],
+                        "sexo": p["sexo"],
+                        "area": p["area"],
+                        "estado": p["estado"],
+                    }
+                )
+            else:
+                lista.append(dict(p))
+        return {"estado": "OK", "codigo": 200, "pacientes": lista}, False
+
+    if comando == "expediente":
+        if len(partes) != 2:
+            return respuesta(400, "uso: expediente <id>"), False
+        paciente = buscar_paciente(partes[1])
+        if paciente is None:
+            return respuesta(404, "paciente no existe"), False
+        if not puede_ver_expediente(sesion, paciente):
+            return respuesta(403, "no tienes acceso a este expediente"), False
+        estudios = [
+            e for e in cargar_estudios() if e["paciente_id"] == paciente["id"]
+        ]
+        carpeta = os.path.join(
+            CARPETA_USUARIOS,
+            paciente["medico_asignado"],
+            "expedientes",
+            paciente["id"],
+        )
+        archivos = sorted(os.listdir(carpeta)) if os.path.isdir(carpeta) else []
+        return {
+            "estado": "OK",
+            "codigo": 200,
+            "paciente": dict(paciente),
+            "estudios": estudios,
+            "archivos": archivos,
+        }, False
+
+    if comando == "solicitar_estudio":
+        if len(partes) < 3:
+            return respuesta(400, "uso: solicitar_estudio <paciente_id> <tipo>"), False
+        paciente_id = partes[1]
+        tipo = " ".join(partes[2:])
+        paciente = buscar_paciente(paciente_id)
+        if paciente is None:
+            return respuesta(404, "paciente no existe"), False
+        if sesion.get("rol") != "medico" or sesion["usuario"] != paciente["medico_asignado"]:
+            return respuesta(403, "solo el medico asignado puede solicitar estudios"), False
+        nombre_seguro = tipo.replace(" ", "-").replace("/", "-")
+        ruta_orden = os.path.join(
+            CARPETA_COMPARTIDA, "radiologia", "ordenes",
+            f"orden-{paciente_id}-{nombre_seguro}.txt",
+        )
+        contenido = (
+            "Orden de estudio - Clinica Medica Xalapa\n"
+            f"Fecha: {ahora()}\n"
+            f"Paciente: {paciente['id']} {paciente['nombre']}\n"
+            f"Medico solicitante: {sesion['usuario']}\n"
+            f"Tipo de estudio: {tipo}\n"
+            "Estado: Pendiente\n"
+        )
+        with open(ruta_orden, "w", encoding="utf-8") as f:
+            f.write(contenido)
+        return {
+            "estado": "OK",
+            "codigo": 201,
+            "mensaje": "orden de estudio creada",
+            "paciente_id": paciente_id,
+            "tipo": tipo,
+            "orden": f"radiologia/ordenes/orden-{paciente_id}-{nombre_seguro}.txt",
+        }, False
+
+    if comando == "enviar_estudio":
+        if len(partes) != 4:
+            return respuesta(400, "uso: enviar_estudio <paciente_id> <archivo> <medico_destino>"), False
+        paciente_id, archivo_nombre, medico_destino = partes[1], partes[2], partes[3]
+        if sesion.get("rol") != "radiologia":
+            return respuesta(403, "solo radiologia puede enviar estudios"), False
+        if "/" in archivo_nombre or "\\" in archivo_nombre or ".." in archivo_nombre:
+            return respuesta(403, "nombre de archivo no valido"), False
+        paciente = buscar_paciente(paciente_id)
+        if paciente is None:
+            return respuesta(404, "paciente no existe"), False
+        destino_fila = usuarios.get(medico_destino)
+        if destino_fila is None:
+            return respuesta(404, "medico destino no existe"), False
+        if destino_fila.get("rol") != "medico":
+            return respuesta(403, "el destino debe ser un medico"), False
+        if paciente["medico_asignado"] != medico_destino:
+            return respuesta(403, "el medico destino no es el medico asignado del paciente"), False
+        origen = os.path.join(CARPETA_COMPARTIDA, "radiologia", archivo_nombre)
+        if not os.path.isfile(origen):
+            return respuesta(404, "el estudio no existe en compartida/radiologia"), False
+        with open(origen, "rb") as f:
+            datos = f.read()
+        carpeta_usuario(medico_destino)
+        carpeta_exp = os.path.join(
+            CARPETA_USUARIOS, medico_destino, "expedientes", paciente_id
+        )
+        os.makedirs(carpeta_exp, exist_ok=True)
+        for ruta in (
+            os.path.join(CARPETA_USUARIOS, medico_destino, "recibidos", archivo_nombre),
+            os.path.join(carpeta_exp, archivo_nombre),
+        ):
+            with open(ruta, "wb") as f:
+                f.write(datos)
+        estudios = cargar_estudios()
+        nuevo_id = f"EST-{len(estudios) + 1:03d}"
+        registrar_estudio(
+            {
+                "id": nuevo_id,
+                "paciente_id": paciente_id,
+                "tipo": tipo_desde_nombre(archivo_nombre),
+                "archivo": archivo_nombre,
+                "medico_destino": medico_destino,
+                "enviado_por": sesion["usuario"],
+                "fecha": ahora(),
+                "estado": "Entregado",
+            }
+        )
+        return {
+            "estado": "OK",
+            "codigo": 200,
+            "mensaje": "estudio enviado al medico",
+            "estudio_id": nuevo_id,
+            "paciente_id": paciente_id,
+            "archivo": archivo_nombre,
+            "medico_destino": medico_destino,
+        }, False
+
+    if comando == "bandeja":
+        if len(partes) != 1:
+            return respuesta(400, "uso: bandeja"), False
+        carpeta = os.path.join(CARPETA_USUARIOS, sesion["usuario"], "recibidos")
+        os.makedirs(carpeta, exist_ok=True)
+        elementos = []
+        for nombre in sorted(os.listdir(carpeta)):
+            ruta = os.path.join(carpeta, nombre)
+            if os.path.isdir(ruta):
+                elementos.append({"nombre": nombre, "tipo": "carpeta"})
+            else:
+                elementos.append(
+                    {"nombre": nombre, "tipo": "archivo", "tamano": os.path.getsize(ruta)}
+                )
+        return {"estado": "OK", "codigo": 200, "elementos": elementos}, False
+
+    if comando == "nota":
+        if len(partes) < 3:
+            return respuesta(400, "uso: nota <paciente_id> <texto>"), False
+        paciente_id = partes[1]
+        texto = " ".join(partes[2:])
+        paciente = buscar_paciente(paciente_id)
+        if paciente is None:
+            return respuesta(404, "paciente no existe"), False
+        rol = sesion.get("rol")
+        es_medico_asignado = (
+            rol == "medico" and sesion["usuario"] == paciente["medico_asignado"]
+        )
+        if not (es_medico_asignado or rol == "enfermeria"):
+            return respuesta(403, "solo el medico asignado o enfermeria pueden agregar notas"), False
+        carpeta_exp = os.path.join(
+            CARPETA_USUARIOS,
+            paciente["medico_asignado"],
+            "expedientes",
+            paciente_id,
+        )
+        os.makedirs(carpeta_exp, exist_ok=True)
+        ruta_notas = os.path.join(carpeta_exp, "notas.txt")
+        with open(ruta_notas, "a", encoding="utf-8") as f:
+            f.write(f"[{ahora()}] {sesion['usuario']} ({rol}): {texto}\n")
+        return {
+            "estado": "OK",
+            "codigo": 201,
+            "mensaje": "nota agregada al expediente",
+            "paciente_id": paciente_id,
+        }, False
+
+    if comando == "interconsulta":
+        if len(partes) < 4:
+            return respuesta(400, "uso: interconsulta <paciente_id> <medico_destino> <mensaje>"), False
+        paciente_id, medico_destino = partes[1], partes[2]
+        mensaje = " ".join(partes[3:])
+        paciente = buscar_paciente(paciente_id)
+        if paciente is None:
+            return respuesta(404, "paciente no existe"), False
+        if sesion.get("rol") != "medico" or sesion["usuario"] != paciente["medico_asignado"]:
+            return respuesta(403, "solo el medico asignado puede pedir interconsulta"), False
+        destino_fila = usuarios.get(medico_destino)
+        if destino_fila is None:
+            return respuesta(404, "medico destino no existe"), False
+        if destino_fila.get("rol") != "medico":
+            return respuesta(403, "el destino debe ser un medico"), False
+        ruta = os.path.join(
+            CARPETA_COMPARTIDA, "interconsultas",
+            f"interconsulta-{paciente_id}-{medico_destino}.txt",
+        )
+        contenido = (
+            "Interconsulta - Clinica Medica Xalapa\n"
+            f"Fecha: {ahora()}\n"
+            f"Paciente: {paciente['id']} {paciente['nombre']}\n"
+            f"De: {sesion['usuario']}\n"
+            f"Para: {medico_destino}\n"
+            f"Mensaje: {mensaje}\n"
+        )
+        with open(ruta, "w", encoding="utf-8") as f:
+            f.write(contenido)
+        return {
+            "estado": "OK",
+            "codigo": 201,
+            "mensaje": "interconsulta creada",
+            "paciente_id": paciente_id,
+            "medico_destino": medico_destino,
+        }, False
 
     # ----- archivos -----
     if comando == "ls":
@@ -423,7 +752,7 @@ def procesar(linea, sesion, conexion, archivo):
 # ---------------------------------------------------------------------------
 
 def atender_cliente(conexion, direccion):
-    sesion = {"autenticado": False, "usuario": None, "rol": None}
+    sesion = {"autenticado": False, "usuario": None, "rol": None, "area": None}
     print(f"[{ahora()}] conexión de {direccion[0]}:{direccion[1]}", flush=True)
     try:
         with conexion:
@@ -450,8 +779,7 @@ def atender_cliente(conexion, direccion):
 
 def main():
     puerto = int(sys.argv[1]) if len(sys.argv) > 1 else PUERTO
-    os.makedirs(CARPETA_USUARIOS, exist_ok=True)
-    os.makedirs(CARPETA_COMPARTIDA, exist_ok=True)
+    asegurar_estructura()
     cargar_usuarios()
     servidor = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     servidor.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)

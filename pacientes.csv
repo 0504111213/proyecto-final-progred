@@ -1,0 +1,7 @@
+id,nombre,edad,sexo,area,medico_asignado,estado
+P-001,Ana María Torres,34,F,Medicina Interna,dr.ramirez,En consulta
+P-002,Luis Alberto Méndez,58,M,Medicina Interna,dr.ramirez,Hospitalizado
+P-003,Sofía Hernández,7,F,Pediatría,dr.garcia,En consulta
+P-004,Diego Ramírez,5,M,Pediatría,dr.garcia,En observación
+P-005,Carmen Ruiz,41,F,Urgencias,dra.lopez,En urgencias
+P-006,Jorge Castillo,67,M,Urgencias,dra.lopez,Hospitalizado

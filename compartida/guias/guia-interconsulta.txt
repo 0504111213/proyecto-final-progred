@@ -1,0 +1,22 @@
+Guía de interconsulta - Clínica Médica Xalapa
+(Datos sintéticos, documento de ejemplo para el proyecto escolar.)
+
+Una interconsulta es cuando el médico que atiende a un paciente
+pide la opinión de otro médico de un área distinta.
+
+Cuándo pedirla:
+- El padecimiento del paciente toca otra especialidad.
+- Se necesita una segunda opinión antes de decidir un tratamiento.
+- El paciente debe pasar a otra área para seguir su atención.
+
+Cómo se pide en el sistema:
+- El médico asignado usa el comando interconsulta con el id del
+  paciente, el médico destino y el mensaje con el motivo.
+- El archivo queda en compartida/interconsultas/ con el nombre
+  interconsulta-<paciente>-<medico>.txt
+- El médico destino lo lee desde la carpeta compartida y responde
+  con una nota en el expediente del paciente.
+
+Ejemplo:
+  interconsulta P-001 dr.garcia Se solicita valoración pediátrica
+  por antecedente familiar, favor de revisar expediente.

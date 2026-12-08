@@ -1,0 +1,19 @@
+Protocolo de triage en Urgencias - Clínica Médica Xalapa
+(Datos sintéticos, documento de ejemplo para el proyecto escolar.)
+
+1. Recepción: Admisión y Recepción registra la llegada del paciente
+   y lo canaliza a Urgencias.
+2. Valoración inicial: Enfermería toma signos vitales y registra
+   el motivo de consulta.
+3. Clasificación: el médico de Urgencias clasifica al paciente
+   según la gravedad de su padecimiento.
+4. Atención: los casos graves pasan de inmediato; los casos estables
+   esperan su turno en la sala de Urgencias.
+5. Derivación: si el paciente necesita otra área (Medicina Interna,
+   Cirugía, Pediatría), el médico de Urgencias pide una
+   interconsulta a esa área.
+6. Estudios: si se necesita imagen, el médico solicita el estudio
+   a Imagenología y Radiología con el comando solicitar_estudio.
+   Radiología lo toma, lo sube y lo envía al médico solicitante.
+7. Registro: toda atención queda en el expediente del paciente,
+   con notas fechadas y firmadas por quien las escribió.
